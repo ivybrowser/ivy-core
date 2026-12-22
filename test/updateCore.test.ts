@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+// The release rules, with keys made here for each run.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import { test } from 'node:test';
+import { APP_ID, UPDATE_PLATFORM } from '../src/main/buildConfig';
+import { acceptVersion, fetchManifest, fetchRelease, keyId, newer, normalizeHost, resolveUrl, SIG_CONTEXT, verifyEnvelope, type Manifest, type Via, type ViaResponse } from '../src/main/updateCore';
+
+function pair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return { pub: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64'), privateKey };
+}
+const key = pair(), stranger = pair();
+const manifest = (over: object = {}) => ({ v: 1, app: APP_ID, platform: UPDATE_PLATFORM, version: '1.2.3', published: new Date(0).toISOString(), files: [{ kind: 'package', url: 'a.zip', size: 10, sha256: 'a'.repeat(64) }], ...over });
+function envelope(m: object, by = key, context = SIG_CONTEXT, keyid = keyId(by.pub)) {
+  const payload = Buffer.from(JSON.stringify(m));
+  return JSON.stringify({ payload: payload.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, Buffer.concat([Buffer.from(context), payload]), by.privateKey).toString('base64') }] });
+}
+const refused = (code: string) => (e: any) => e.code === code;
+
+test('a release signed with the pinned key is read', () => assert.equal(verifyEnvelope(envelope(manifest()), [key.pub]).version, '1.2.3'));
+test('every other signature is refused', () => {
+  assert.throws(() => verifyEnvelope(envelope(manifest(), stranger), [key.pub]), refused('bad-signature'));
+  assert.throws(() => verifyEnvelope(envelope(manifest(), stranger, SIG_CONTEXT, keyId(key.pub)), [key.pub]), refused('bad-signature'));
+  assert.throws(() => verifyEnvelope(envelope(manifest(), key, ''), [key.pub]), refused('bad-signature'));
+  const changed = JSON.parse(envelope(manifest()));
+  changed.payload = Buffer.from(JSON.stringify(manifest({ version: '9.9.9' }))).toString('base64');
+  assert.throws(() => verifyEnvelope(JSON.stringify(changed), [key.pub]), refused('bad-signature'));
+  assert.throws(() => verifyEnvelope(JSON.stringify({ ...changed, signatures: [] }), [key.pub]), refused('bad-signature'));
+});
+test('without a pinned key nothing is accepted or fetched', async () => {
+  assert.throws(() => verifyEnvelope(envelope(manifest()), []), refused('no-key'));
+  await assert.rejects(fetchManifest('https://updates.example/', []), refused('no-key'));
+});
+test('a signed manifest for something else, or an odd one, is refused', () => {
+  const file = manifest().files[0];
+  for (const over of [{ app: 'other' }, { platform: 'other' }, { version: '1.2' }, { files: [] }, { files: [{ ...file, sha256: 'x' }] }, { files: [{ ...file, size: 0 }] }, { files: [file, file] }]) assert.throws(() => verifyEnvelope(envelope(manifest(over)), [key.pub]), refused('bad-manifest'), JSON.stringify(over));
+});
+test('versions only go forward', () => {
+  assert.equal(newer('1.10.0', '1.9.9'), true);
+  const m = manifest() as Manifest;
+  acceptVersion(m, '1.2.2', '1.2.3');
+  assert.throws(() => acceptVersion(m, '1.2.3', null), refused('not-newer'));
+  assert.throws(() => acceptVersion(m, '1.0.0', '1.3.0'), refused('rollback'));
+});
+test('https only, without sign-in data', () => {
+  assert.equal(normalizeHost('https://updates.example/x'), 'https://updates.example/x/');
+  for (const bad of ['http://updates.example', 'https://a:b@updates.example', 'https://updates.example/?q', '', 3]) assert.equal(normalizeHost(bad), null, String(bad));
+  assert.equal(resolveUrl('https://updates.example/x/', 'a.zip'), 'https://updates.example/x/a.zip');
+  assert.throws(() => resolveUrl('https://updates.example/', 'http://updates.example/a.zip'), refused('not-https'));
+});
+
+/** A network route that answers with these chunks, and then ends or goes silent. */
+function route(chunks: string[], ends: boolean): Via {
+  return async () => {
+    const body = new Readable({ read() { /* pushed below */ } });
+    for (const c of chunks) body.push(c);
+    if (ends) body.push(null);
+    const setTimeout_ = (ms: number, cb: () => void) => { const t = setTimeout(cb, ms); body.once('close', () => clearTimeout(t)); return body; };
+    return Object.assign(body, { statusCode: 200, headers: {}, setTimeout: setTimeout_ }) as unknown as ViaResponse;
+  };
+}
+const HOST = 'https://updates.example/';
+test('a release is only offered when it is newer and not below the floor', async () => {
+  const via = route([envelope(manifest())], true);
+  assert.equal((await fetchRelease(HOST, [key.pub], '1.0.0', null, { via })).version, '1.2.3');
+  await assert.rejects(fetchRelease(HOST, [key.pub], '1.2.3', null, { via }), refused('not-newer'));
+  await assert.rejects(fetchRelease(HOST, [key.pub], '1.0.0', '2.0.0', { via }), refused('rollback'));
+});
+test('a server that goes silent, or never ends, does not hold up the check', async () => {
+  const via = route(['{'], false);
+  await assert.rejects(fetchManifest(HOST, [key.pub], { via, timeoutMs: 30 }), (e: any) => e.code === 'network' && e.temporary);
+  await assert.rejects(fetchManifest(HOST, [key.pub], { via, manifestMs: 30 }), (e: any) => e.code === 'network' && e.temporary);
+});
