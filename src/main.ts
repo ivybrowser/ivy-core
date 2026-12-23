@@ -108,7 +108,7 @@ const permissionUi: PermissionUi = {
   async external(_wc, origin, url, appName) {
     if (!win) return false;
     const { response } = await dialog.showMessageBox(win, {
-      type: 'question', title: APP_NAME, message: `${origin} wants to open ${appName}`, detail: url.length > 300 ? `${url.slice(0, 300)}... (${url.length} characters)` : url,
+      type: 'question', title: APP_NAME, message: `Something on ${origin} wants to open ${appName}`, detail: url.length > 300 ? `${url.slice(0, 300)}... (${url.length} characters)` : url,
       buttons: ['Open', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
     });
     return response === 0;

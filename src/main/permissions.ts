@@ -16,7 +16,8 @@ export type PermAnswer = 'allow' | 'block' | 'once' | 'deny';
 export interface PermissionUi {
   /** Asks the user. */
   ask(wc: WebContents, origin: string, kinds: PermKind[]): Promise<PermAnswer>;
-  /** Asks whether `appName` may open `url`. `origin` is the site that asks, which can be a frame inside the page. */
+  /** Asks whether `appName` may open `url`. `origin` is the site that asks, which can be a frame inside the page.
+   *  A frame that is gone by then counts as the page it was in, so word it as "something on <origin>". */
   external?(wc: WebContents, origin: string, url: string, appName: string): Promise<boolean>;
   /** Lets the user pick a screen or window to share, null when cancelled. Without it nothing can be shared. */
   screen?(wc: WebContents, origin: string): Promise<{ id: string; name: string } | null>;
@@ -104,7 +105,7 @@ const NEVER_EXTERNAL = new Set(['http', 'https', 'file', 'javascript', 'data', '
 export function installPermissions(ses: Session, ui: PermissionUi) {
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
     if (ALWAYS.has(permission)) return true;
-    const own = originOf(requestingOrigin || details.requestingUrl || ''), top = originOf(details.embeddingOrigin || '') || own;
+    const own = originOf(requestingOrigin || details.requestingUrl || ''), top = details.embeddingOrigin ? originOf(details.embeddingOrigin) : own; // (a site inside a page that is no web page gets nothing)
     if (!top || (ownOnly(permission) && own !== top)) return false;
     const kinds = kindsOf(permission, details.mediaType === 'video' || details.mediaType === 'audio' ? [details.mediaType] : undefined);
     return !!kinds?.length && kinds.every(k => decisionFor(top, k) === 'allow');
@@ -142,14 +143,16 @@ export function installPermissions(ses: Session, ui: PermissionUi) {
     ui.screen(wc, origin).then(src => { if (src) callback({ video: { id: src.id, name: src.name } }); else deny(); }, deny);
   }, { useSystemPicker: false });
 
+  const asking = new WeakSet<WebContents>(); // (one question for a page at a time)
   /** The app opens the link itself, after the question. Electron never does. `asker` is the site of the page or frame that asks: the question names
    *  that one, and a frame without a site (a data: address, for example) gets nothing. */
   async function openExternal(wc: WebContents | null, origin: string, asker: string, url: string) {
     let scheme = '';
     try { scheme = new URL(url).protocol.slice(0, -1).toLowerCase(); } catch { return; }
-    if (!wc || !origin || !asker || !ui.external || !scheme || NEVER_EXTERNAL.has(scheme) || !actedRecently(wc)) return;
+    if (!wc || !origin || !asker || !ui.external || !scheme || NEVER_EXTERNAL.has(scheme) || !actedRecently(wc) || asking.has(wc)) return;
     const handler = app.getApplicationNameForProtocol(url);
     if (!handler) return; // nothing on this computer opens it
-    try { if (await ui.external(wc, asker, url, handler) && pageOrigin(wc) === origin) await shell.openExternal(url); } catch { /* the page or the handler is gone */ }
+    asking.add(wc);
+    try { if (await ui.external(wc, asker, url, handler) && pageOrigin(wc) === origin) await shell.openExternal(url); } catch { /* the page or the handler is gone */ } finally { asking.delete(wc); }
   }
 }

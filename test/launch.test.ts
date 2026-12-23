@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { test } from 'node:test';
 import { cleanArgs, hasLateProfile, hasOtherSwitch, isPlainPath, MAX_START_LINKS, readProfile } from '../src/main/launch';
 
@@ -21,7 +22,7 @@ test('a profile argument behind a link is noticed', () => {
   assert.equal(hasLateProfile([EXE, '--profile=C:\\p', 'https://a.example/'], false), false);
 });
 test('the profile has to be one full path', () => {
-  assert.equal(readProfile([EXE, '--profile=/tmp/p'], 'linux').dir, '/tmp/p');
+  assert.equal(readProfile([EXE, '--profile=/tmp/p'], 'linux').dir, path.resolve('/tmp/p')); // (on Windows that gets a drive letter)
   for (const bad of [['--profile'], ['--profile='], ['-profile=/tmp/p'], ['--profile=p'], ['--profile=/a', '--profile=/b']]) assert.equal(readProfile([EXE, ...bad], 'linux').bad, true, bad.join(' '));
   assert.equal(isPlainPath('C:\\Data\\p', 'win32'), true);
   for (const bad of ['\\\\server\\share', 'C:p', 'C:\\a:b', 'C:\\a.', 'C:\\a*']) assert.equal(isPlainPath(bad, 'win32'), false, bad);

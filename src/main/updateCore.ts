@@ -37,7 +37,9 @@ export class UpdateError extends Error {
 function fail(code: UpdateErrorCode, message?: string): never { throw new UpdateError(code, message); }
 // Connection problems by name. Anything else (above all a refused certificate) is not temporary.
 const DOWN = new Set(['ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'EHOSTDOWN', 'ENETUNREACH', 'ENETDOWN', 'EADDRNOTAVAIL']);
-const isDown = (e: any): boolean => (e instanceof UpdateError && e.temporary) || DOWN.has(e?.code) || (Array.isArray(e?.errors) && e.errors.length > 0 && e.errors.every((x: any) => DOWN.has(x?.code))); // (several addresses were tried: all of them)
+// Chromium's network (updateNet.ts) gives no code, only a message like this. A cut connection can also show as a wrong length.
+const NET_DOWN = /^net::ERR_(?:CONNECTION_(?:RESET|CLOSED|ABORTED|REFUSED|FAILED|TIMED_OUT)|TIMED_OUT|INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_IO_SUSPENDED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|CONTENT_LENGTH_MISMATCH|INCOMPLETE_CHUNKED_ENCODING|HTTP2_PING_FAILED)$/;
+const isDown = (e: any): boolean => (e instanceof UpdateError && e.temporary) || DOWN.has(e?.code) || NET_DOWN.test(e?.message ?? '') || (Array.isArray(e?.errors) && e.errors.length > 0 && e.errors.every((x: any) => DOWN.has(x?.code))); // (several addresses were tried: all of them)
 /** How long to wait after the nth temporary failure in a row: 4, 8, 16, 32 minutes, then an hour each time. */
 export const retryWaitMs = (n: number) => Math.min(3600_000, 4 * 60_000 * 2 ** Math.min(Math.max(n, 1) - 1, 10));
 

@@ -2,10 +2,13 @@
 // The release rules, with keys made here for each run.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { APP_ID, UPDATE_PLATFORM } from '../src/main/buildConfig';
-import { acceptVersion, fetchManifest, fetchRelease, keyId, newer, normalizeHost, resolveUrl, SIG_CONTEXT, verifyEnvelope, type Manifest, type Via, type ViaResponse } from '../src/main/updateCore';
+import { acceptVersion, downloadFile, fetchManifest, fetchRelease, keyId, newer, normalizeHost, resolveUrl, SIG_CONTEXT, verifyEnvelope, type Manifest, type Via, type ViaResponse } from '../src/main/updateCore';
 
 function pair() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -72,4 +75,26 @@ test('a server that goes silent, or never ends, does not hold up the check', asy
   const via = route(['{'], false);
   await assert.rejects(fetchManifest(HOST, [key.pub], { via, timeoutMs: 30 }), (e: any) => e.code === 'network' && e.temporary);
   await assert.rejects(fetchManifest(HOST, [key.pub], { via, manifestMs: 30 }), (e: any) => e.code === 'network' && e.temporary);
+});
+test('a download that is cut off goes on where it stopped, a refused certificate is no reason to try again', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ivy-core-download-')), dest = path.join(dir, 'a.zip'), whole = 'abcdefghij', ranges: (string | undefined)[] = [];
+  const file = { kind: 'package' as const, url: 'a.zip', size: whole.length, sha256: crypto.createHash('sha256').update(whole).digest('hex') };
+  const paced = { go: () => true, rate: () => 0 };
+  const via = (error?: string): Via => async (_u, headers) => {
+    ranges.push(headers.range);
+    const from = Number(/\d+/.exec(headers.range ?? '')?.[0] ?? 0), body = new Readable({ read() { /* pushed below */ } });
+    if (error) { body.push(whole.slice(0, 4)); setTimeout(() => body.destroy(new Error(error)), 50); } else { body.push(whole.slice(from)); body.push(null); }
+    return Object.assign(body, { statusCode: from ? 206 : 200, headers: from ? { 'content-range': `bytes ${from}-9/10` } : {}, setTimeout: () => body }) as unknown as ViaResponse;
+  };
+  try {
+    for (const cut of ['net::ERR_CONTENT_LENGTH_MISMATCH', 'net::ERR_CONNECTION_RESET']) {
+      await assert.rejects(downloadFile(HOST, file, dest, { via: via(cut), paced }), (e: any) => e.code === 'network' && e.temporary, cut);
+      assert.equal(fs.readFileSync(dest + '.part', 'utf8'), 'abcd');
+      await downloadFile(HOST, file, dest, { via: via(), paced });
+      assert.equal(fs.readFileSync(dest, 'utf8'), whole);
+    }
+    assert.deepEqual(ranges, [undefined, 'bytes=4-', undefined, 'bytes=4-']);
+    await assert.rejects(downloadFile(HOST, file, dest, { via: via('net::ERR_CERT_AUTHORITY_INVALID'), paced }), (e: any) => e.code === 'network' && !e.temporary);
+    assert.equal(fs.existsSync(dest + '.part'), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

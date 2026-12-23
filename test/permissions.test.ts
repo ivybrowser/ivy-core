@@ -11,7 +11,7 @@ let check: Handler, request: Handler, asked: PermKind[][] = [], answer: PermAnsw
 installPermissions({
   setPermissionCheckHandler: (h: Handler) => { check = h; }, setPermissionRequestHandler: (h: Handler) => { request = h; },
   setDevicePermissionHandler() { /* not used here */ }, setDisplayMediaRequestHandler() { /* not used here */ },
-} as any, { ask: async (_wc, _origin, kinds) => { asked.push(kinds); return answer; }, external: async (_wc, origin) => { namedSites.push(origin); return external; } });
+} as any, { ask: async (_wc, _origin, kinds) => { asked.push(kinds); return answer; }, external: async (_wc, origin) => { namedSites.push(origin); const yes = external; await new Promise(r => setTimeout(r, 2)); return yes; } });
 
 /** A page, and a click on it unless `quiet`. */
 function page(origin = SITE, quiet = false) {
@@ -76,6 +76,12 @@ test('a frame of another site can not use the notifications of the page', async 
   assert.equal(check(null, 'notifications', 'null', { embeddingOrigin: SITE }), false);
   assert.equal(await ask(page(), 'notifications'), true);
 });
+test('a site inside a page that is no web page gets nothing', async () => {
+  for (const k of ['camera', 'notifications', 'fonts'] as PermKind[]) setSitePermission(SITE, k, 'allow');
+  for (const embeddingOrigin of ['file:///', 'chrome-extension://abc/', 'null']) for (const p of ['media', 'notifications', 'local-fonts']) assert.equal(check(null, p, SITE, { embeddingOrigin, mediaType: 'video' }), false, p + ' in ' + embeddingOrigin);
+  for (const o of ['file://', 'chrome-extension://abc']) for (const p of ['media', 'notifications', 'local-fonts', 'openExternal']) assert.equal(await ask(page(o), p, { mediaTypes: ['video'], externalURL: 'mailto:you@example.com' }), false, p + ' in ' + o);
+  assert.equal(asked.length, 0); assert.equal(opened.length, 0);
+});
 test('one click opens one tab', () => {
   const wc = page();
   assert.equal(mayOpenTab(wc), true);
@@ -102,6 +108,15 @@ test('the question about another app names the site that asks, also when that is
   await settle(); assert.deepEqual(namedSites, [SITE, OTHER]);
   for (const requestingUrl of ['about:srcdoc', 'data:text/html,x', '', undefined]) await ask(page(), 'openExternal', { externalURL, requestingUrl, isMainFrame: false });
   await settle(); assert.equal(namedSites.length, 2); assert.equal(opened.length, 2);
+});
+test('a page asks to open one app at a time, and nothing opens once it is gone', async () => {
+  const settle = () => new Promise(r => setTimeout(r, 5)), externalURL = 'mailto:you@example.com', wc = page();
+  for (let i = 0; i < 5; i++) await ask(wc, 'openExternal', { externalURL });
+  assert.equal(namedSites.length, 1); // (the answer comes a moment later)
+  await settle(); await ask(wc, 'openExternal', { externalURL }); assert.equal(namedSites.length, 2);
+  await settle(); assert.equal(opened.length, 2);
+  await ask(wc, 'openExternal', { externalURL }); wc.isDestroyed = () => true;
+  await settle(); assert.equal(namedSites.length, 3); assert.equal(opened.length, 2);
 });
 test('stored answers are checked when they are read', () => {
   assert.deepEqual(cleanDecisions({ [SITE]: { camera: 'allow', nonsense: 'allow', location: 'yes' }, 'https://x.example/path': { camera: 'allow' }, 'file://': { camera: 'allow' }, y: 3 }), { [SITE]: { camera: 'allow' } });
