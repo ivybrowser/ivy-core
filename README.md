@@ -2,7 +2,7 @@
 
 Building blocks for a desktop browser on [Electron](https://www.electronjs.org), written in TypeScript, with a small demo browser that uses them.
 
-Ivy Core is the foundation of [Ivy](https://ivybrowser.app), a browser for Windows and macOS. Ivy's most unique features, like tab widgets, are hosted in a second layer: Ivy Shell.
+Ivy Core is the foundation of [Ivy](https://ivybrowser.app), a browser for Windows, macOS and Linux. Ivy's most unique features, like tab widgets, are hosted in a second layer: Ivy Shell.
 
 ## What is in it
 
