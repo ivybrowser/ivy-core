@@ -21,7 +21,8 @@ export const updateVia = (): Via | undefined => (app.isReady() ? viaChromium : u
 const viaChromium: Via = (u, headers, timeoutMs) => new Promise<ViaResponse>((resolve, reject) => {
   let settled = false;
   const req = net.request({ url: u.href, method: 'GET', session: updateSession(), credentials: 'omit', useSessionCookies: false, redirect: 'manual', cache: 'no-store' });
-  const abort = () => { try { req.abort(); } catch { /* over */ } };
+  let over = false; // (Electron's abort() destroys the response, which ends the request again: once is enough)
+  const abort = () => { if (over) return; over = true; try { req.abort(); } catch { /* over */ } };
   const timer = setTimeout(() => { if (!settled) { settled = true; abort(); reject(new Error('timed out')); } }, timeoutMs);
   const done = (r: ViaResponse | null, e?: Error) => {
     if (settled) { abort(); return; }
@@ -40,7 +41,7 @@ const viaChromium: Via = (u, headers, timeoutMs) => new Promise<ViaResponse>((re
     const body = res as unknown as Readable & { statusCode: number; headers: Record<string, string | string[]> };
     // destroy() also ends the request itself (a refused or paused download must not keep loading in the background)
     const destroy = body.destroy.bind(body);
-    body.destroy = ((e?: Error) => { abort(); return destroy(e); }) as typeof body.destroy;
+    body.destroy = ((e?: Error) => { const r = destroy(e); abort(); return r; }) as typeof body.destroy;
     // like Node's response.setTimeout: `cb` once nothing has come in for `ms`
     let idle: NodeJS.Timeout | undefined;
     const setIdle = (ms: number, cb: () => void) => {

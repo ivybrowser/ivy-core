@@ -167,18 +167,21 @@ function get(url: string, opts: NetOpts, hops = 0): Promise<import('node:http').
     const answered = (res: import('node:http').IncomingMessage | ViaResponse) => {
       const code = res.statusCode ?? 0;
       if ([301, 302, 303, 307, 308].includes(code) && res.headers.location) {
-        res.resume();
+        res.destroy(); // (its body is not wanted, and might never end)
         if (hops >= 3) { reject(new UpdateError('network', 'too many redirects')); return; }
         let next: string;
         try { next = new URL(res.headers.location, u).href; } catch { reject(new UpdateError('network', 'bad redirect')); return; }
         get(next, opts, hops + 1).then(resolve, reject); // get() refuses a non-https hop
         return;
       }
-      if (code !== 200 && !(opts.from && code === 206)) { res.resume(); reject(new UpdateError('http-status', String(code), code === 429 || (code >= 500 && code < 600))); return; }
+      if (code !== 200 && !(opts.from && code === 206)) { res.destroy(); reject(new UpdateError('http-status', String(code), code === 429 || (code >= 500 && code < 600))); return; }
       resolve(res as import('node:http').IncomingMessage);
     };
     const node = () => {
-      const req = https.get(u, { agent: opts.agent, headers, rejectUnauthorized: true }, answered);
+      const req = https.get(u, { agent: opts.agent, headers, rejectUnauthorized: true }, res => { clearTimeout(late); answered(res); });
+      // (req.setTimeout starts again with every byte: `late` is the most that the whole way to the answer may take)
+      const late = setTimeout(() => req.destroy(new UpdateError('network', 'timed out', true)), opts.timeoutMs ?? 30_000);
+      req.on('close', () => { clearTimeout(late); reject(new UpdateError('network', 'closed without an answer', true)); }); // (after an answer or an error this does nothing)
       req.setTimeout(opts.timeoutMs ?? 30_000, () => req.destroy(new UpdateError('network', 'timed out', true)));
       req.on('error', e => reject(e instanceof UpdateError ? e : new UpdateError('network', (e as Error).message, isDown(e))));
     };
@@ -204,7 +207,7 @@ export async function fetchManifest(base: string, keys: readonly string[], opts:
     res.setTimeout(opts.timeoutMs ?? 30_000, () => stop(new UpdateError('network', 'stalled', true)));
     res.on('data', (c: Buffer) => { n += c.length; if (n > MAX_MANIFEST_BYTES) stop(new UpdateError('too-big', 'manifest')); else parts.push(c); });
     res.on('end', () => { clearTimeout(deadline); resolve(Buffer.concat(parts)); });
-    res.on('aborted', () => stop(new UpdateError('truncated', 'manifest', true)));
+    for (const ev of ['aborted', 'close']) res.on(ev, () => stop(new UpdateError('truncated', 'manifest', true))); // (the connection was cut; after 'end' this does nothing)
     res.on('error', e => stop(new UpdateError('network', e.message, isDown(e))));
   });
   return verifyEnvelope(body, keys);
@@ -303,13 +306,14 @@ export async function downloadFile(base: string, f: ReleaseFile, dest: string, o
         if (ahead - at > 20 && !resumed) { res.pause(); resumed = setTimeout(() => { resumed = undefined; flow(); }, Math.min(1000, ahead - at)); }
       });
       res.on('aborted', () => stop(new UpdateError('truncated', `connection closed at ${n} of ${f.size} bytes`, true))); // (the connection was cut: not a file of the wrong size, see 'end' below)
+      res.on('close', () => stop(new UpdateError('truncated', `connection closed at ${n} of ${f.size} bytes`, true))); // (a stream that only closes; after 'end' this does nothing)
       res.on('error', e => stop(new UpdateError('network', e.message, isDown(e))));
       out.on('error', e => stop(new UpdateError('network', 'disk: ' + e.message)));
       res.on('end', () => {
         if (done) return;
         if (n !== f.size) { stop(new UpdateError('truncated', `${n} of ${f.size} bytes`)); return; }
         done = true;
-        out.end(() => resolve());
+        out.end((e?: Error | null) => { if (e) reject(new UpdateError('network', 'disk: ' + e.message)); else resolve(); }); // (the last bytes can still fail on a full disk)
       });
     });
     if (hash.digest('hex') !== f.sha256) { if (start) { await closed(file); return await again(); } fail('bad-hash', path.basename(dest)); }

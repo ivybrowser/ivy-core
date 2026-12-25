@@ -26,3 +26,9 @@ test('a missing file is replaced by the backup too', () => {
   fs.rmSync(file);
   assert.equal(pref('a', 0), 1);
 });
+test('a file that another program holds for a moment is still written', () => {
+  const real = fs.renameSync; let held = 2;
+  (fs as { renameSync: unknown }).renameSync = (a: string, b: string) => { if (b === file && held-- > 0) throw Object.assign(new Error('held'), { code: 'EPERM' }); real(a, b); };
+  try { setPref('held', 'yes'); } finally { (fs as { renameSync: unknown }).renameSync = real; }
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).held, 'yes');
+});

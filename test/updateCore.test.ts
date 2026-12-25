@@ -98,3 +98,32 @@ test('a download that is cut off goes on where it stopped, a refused certificate
     assert.equal(fs.existsSync(dest + '.part'), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test('an answer that is only closed is a lost connection, not a wait without an end', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ivy-core-closed-')), dest = path.join(dir, 'a.zip');
+  const via: Via = async () => {
+    const body = new Readable({ read() { /* pushed below */ } });
+    body.push('abcd'); setTimeout(() => body.destroy(), 30);
+    return Object.assign(body, { statusCode: 200, headers: {}, setTimeout: () => body }) as unknown as ViaResponse;
+  };
+  const soon = <T>(p: Promise<T>) => Promise.race([p, new Promise<never>((_r, no) => setTimeout(() => no(new Error('still waiting')), 1000))]);
+  try {
+    await assert.rejects(soon(downloadFile(HOST, { kind: 'package', url: 'a.zip', size: 10, sha256: 'a'.repeat(64) }, dest, { via })), (e: any) => e.code === 'truncated' && e.temporary);
+    await assert.rejects(soon(fetchManifest(HOST, [key.pub], { via })), (e: any) => e.code === 'truncated' && e.temporary);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test('the body of a redirect or a refusal is not waited for', async () => {
+  for (const [statusCode, headers] of [[503, {}], [302, { location: 'http://updates.example/' }]] as const) {
+    const body = new Readable({ read() { /* never ends */ } });
+    await assert.rejects(fetchManifest(HOST, [key.pub], { via: async () => Object.assign(body, { statusCode, headers, setTimeout: () => body }) as unknown as ViaResponse }));
+    assert.equal(body.destroyed, true, String(statusCode));
+  }
+});
+test('a disk that fails on the last bytes is an error, not a finished download', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ivy-core-full-')), dest = path.join(dir, 'a.zip'), whole = 'abcdefghij', real = fs.write;
+  const via: Via = async () => { const body = Readable.from([Buffer.from(whole)]); return Object.assign(body, { statusCode: 200, headers: {}, setTimeout: () => body }) as unknown as ViaResponse; };
+  (fs as { write: unknown }).write = (...a: unknown[]) => (a[a.length - 1] as (e: Error) => void)(Object.assign(new Error('no space left'), { code: 'ENOSPC' }));
+  try {
+    await assert.rejects(downloadFile(HOST, { kind: 'package', url: 'a.zip', size: whole.length, sha256: crypto.createHash('sha256').update(whole).digest('hex') }, dest, { via }), /disk/);
+    assert.equal(fs.existsSync(dest), false);
+  } finally { (fs as { write: unknown }).write = real; fs.rmSync(dir, { recursive: true, force: true }); }
+});

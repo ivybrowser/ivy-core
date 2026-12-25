@@ -16,12 +16,20 @@ const parseFile = (f: string): Record<string, unknown> => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object');
   return v as Record<string, unknown>;
 };
+/** The rename. On Windows a virus scanner that looks into the new file refuses it for a moment: tried again twice, 20 ms apart. */
+function swap(tmp: string, f: string) {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, f); return; }
+    catch (e) { if (i >= 2 || !/^(?:EPERM|EACCES|EBUSY)$/.test((e as NodeJS.ErrnoException)?.code ?? '')) throw e; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+}
 function writeAtomic(f: string, text: string) {
   const tmp = f + '.tmp';
   try {
     const fd = fs.openSync(tmp, 'w');
     try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } // (fsync: a power cut can't leave an empty file)
-    fs.renameSync(tmp, f);
+    swap(tmp, f);
   } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } // (a full disk: the old file stays as it was)
 }
 
